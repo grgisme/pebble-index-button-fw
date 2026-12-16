@@ -10,3 +10,6 @@ harness/m0/m0.elf
 harness/m0/m0.map
 *.log
 __pycache__/
+harness/hang
+harness/hangm0/hang_m0.elf
+harness/hangm0/hang_m0.bin

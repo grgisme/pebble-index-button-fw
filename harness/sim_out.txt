@@ -1,3 +1,3 @@
-tap_uc 1603.78
-first_p50_ms 14.089
-first_p95_ms 18.550
+tap_uc 1612.45
+first_p50_ms 14.042
+first_p95_ms 18.600

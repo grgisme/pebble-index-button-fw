@@ -2,10 +2,10 @@
  * Lockup net: anything that stops the CFW from running normally lands in the failsafe
  * bootloader instead of hanging forever.
  *
- * Why this exists. The boot only validates the image header and jumps - there is no
- * watchdog-fallback and no boot-attempt counter. So a CRC-valid image that
- * hangs, or that faults before ble_init, never falls through to the failsafe and never
- * raises BLE: SWD would be the only way back. Routing the watchdog's NMI into
+ * Why this exists. The failsafe boot only validates the image header and jumps, and its
+ * boot-attempt counter only trips after 4 boots; nothing watches a running image. So a CRC-valid
+ * image that hangs, or that faults before ble_init, would sit dead for the counter's whole
+ * run. Routing the watchdog's NMI into
  * enter_failsafe() converts that dead end into a recoverable state - the validflag is
  * cleared and the next boot lands in the failsafe, where the phone reflashes over BLE.
  *

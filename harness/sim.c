@@ -26,7 +26,7 @@ static uint8_t cur_ad[31]; static uint8_t cur_len;
 static int failsafe_calls, bootlog_calls, disconnect_calls, idle_calls;
 static double first_pkt_us = -1, adv_stop_seen_us, press_t = 1e18;
 static double cold_delay_us;                       /* extra delay of the first advert after sleep (wake-bug what-if) */
-static int reject_fast_nonconn, lose_stop_cmp;     /* emulate an SDK/ROM that clamps NON_CONN below 100 ms */
+static int reject_fast_nonconn, lose_stop_cmp, lose_burst_timer;     /* emulate an SDK/ROM that clamps NON_CONN below 100 ms */
 static unsigned rng = 12345;
 static double frand(void) { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.0; }
 
@@ -42,7 +42,7 @@ void hal_adv_recovery_start(const uint8_t *ad, uint8_t len) {
 }
 void hal_adv_update(const uint8_t *ad, uint8_t len) { memcpy(cur_ad, ad, len); cur_len = len; }
 void hal_adv_stop(void) { adv_running = 0; if (!lose_stop_cmp) stop_at_us = now_us + prm.stop_us; }
-void hal_timer_arm(uint8_t id, uint32_t ms) { timer_at_us[id] = now_us + ms * 1000.0; }
+void hal_timer_arm(uint8_t id, uint32_t ms) { timer_at_us[id] = (lose_burst_timer && id == BC_T_BURST) ? -1 : now_us + ms * 1000.0; }
 void hal_timer_cancel(uint8_t id) { timer_at_us[id] = -1; }
 void hal_enter_failsafe(void) { failsafe_calls++; }
 void hal_disconnect(void) { disconnect_calls++; }
@@ -287,6 +287,19 @@ int main(int argc, char **argv) {
       CHECK(core.adv == BC_ADV_NONE && !adv_running, "state heals via the burst timer after a lost stop completion");
       CHECK(nonconn_events > 0, "a later press still produces a burst"); }
     lose_stop_cmp = 0;
+
+    printf("\n[10c] burst timer lost (kernel timer glitch): radio stuck in a burst, the next press heals it\n");
+    lose_burst_timer = 1;
+    { Ev one[] = { {S(5), E_PRESS}, {S(5.1), E_RELEASE} };
+      run(one, 2, S(60), 1);
+      CHECK(adv_running && core.adv == BC_ADV_BURST, "burst never ends while its timer is lost (battery drain only, CPU still loops and feeds the watchdog)");
+      CHECK(nonconn_events > 1000, "radio keeps advertising (the stuck state is observable, not silent)"); }
+    lose_burst_timer = 0;
+    { Ev heal[] = { {S(5), E_PRESS}, {S(5.1), E_RELEASE} };
+      lose_burst_timer = 1; run(heal, 2, S(20), 1); lose_burst_timer = 0;
+      /* same world, timer works again: a second press re-arms the burst timer and the burst ends 3 s after it */
+      bc_on_edge(&core, true); bc_on_edge(&core, false);
+      CHECK(timer_at_us[BC_T_BURST] > 0, "a later press re-arms the burst timer (state heals without a reboot)"); }
 
     printf("\n[11] 2000 random taps after the window: press to first PDU (ring side)\n");
     double v[2000];
