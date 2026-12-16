@@ -43,8 +43,8 @@ declares the INTERNET permission. Revoking the official app's Bluetooth permissi
 
 From any state where the ring still wakes:
 
-- A, 5 clicks: five presses, each within 1.5 s of the previous. The ring invalidates its image and resets to failsafe.
-- B, control point: reboot the ring (a 5 s button hold triggers a silicon reset), then inside the 30 s window use the
+- A, there is no click gesture (removed: fast clicking triggered it by accident).
+- B, control point: reboot the ring (an 8 s button hold triggers a silicon reset), then inside the 30 s window use the
   flasher's "Enter failsafe" (it writes 0x00 to the control point).
 - C, boot counter or watchdog: a hung image or one that never clears the boot log is taken over by the failsafe by
   itself after up to 4 boots.
@@ -57,11 +57,11 @@ intact and the problem is the phone side (internet, official app state), not the
 
 1. **Limited hardware testing.** The host simulation and emulator cover the decision logic only. Parts that only a
    ring can prove: 20 ms non-connectable adverts (the SDK source allows them; the firmware falls back to connectable if
-   refused), the 3 ms debounce, the boot nonce source (`co_rand_byte`), kernel timers in extended sleep (the 30 s window
-   and 300 ms burst end), and cutting the flash rail after a deep power-down command.
+   refused), the 3 ms debounce, the boot nonce entropy, kernel timers in extended sleep (the 30 s window
+   and 3000 ms burst end), and cutting the flash rail after a deep power-down command.
 2. **Real brick path (needs SWD, meaning opening a sealed ring):** an image that boots, clears the boot log on the first
    press, then never wakes again (wake-up counter dead) while also failing the other safety nets. The design has several
-   nets (deferred boot-log clear, the 30 s window after every reboot, 5 s hold silicon reset, watchdog NMI) but only a
+   nets (deferred boot-log clear, the 30 s window after every reboot, 8 s hold silicon reset, watchdog NMI) but only a
    ring can prove them. Probability is low, the cost is a destroyed ring.
 3. **Security.** During the 30 s window anyone in range can write 0x00 and force the ring into failsafe (no BLE security,
    as in the upstream CFW, but only for 30 s after a reboot instead of always). Outside the window the ring is
@@ -69,11 +69,11 @@ intact and the problem is the phone side (internet, official app state), not the
    does not track the sequence number; a replay of a current-boot advert while the ring is silent is accepted once.
    Static address, fixed layout and clear-text press timing are trackable.
 4. **Battery (modeled, not measured).** Each reboot costs about 6 mC for the 30 s window (about 0.3 percent of a 56 mAh
-   cell). A 5 s hold in a pocket reboots the ring.
+   cell). An 8 s hold in a pocket reboots the ring.
 5. **The official app can overwrite the image** if it has internet and Bluetooth. Keep the network off while flashing and
    consider leaving the official app uninstalled afterwards.
-6. **Boot nonce collisions** (1 in 256 per reboot): after a reboot into the same nonce, a receiver that tracks sequence
-   numbers ignores presses until the sequence passes the old one. Self-corrects; press again.
+6. **Boot nonce**: a boot never repeats the previous boot's nonce. After a real power loss it is a plain random byte,
+   so 1 in 256 can match the last one a receiver saw; it self-corrects when the sequence passes the old one.
 7. **Held buttons longer than 3 s** stop advertising until release.
 8. **Third-party code in the flasher APK** (the stock flasher plus the official Pebble library it embeds). Build it
    yourself with `-PcfwLocal` so it never downloads a firmware image.

@@ -5,8 +5,7 @@
 
 /*
  * GATT Control Point, recovery only. The ring is connectable ONLY during the 30 s window
- * after a boot; a write of [0x00] then calls enter_failsafe() (same outcome as five fast
- * clicks, reachable with a dead button). Nothing else is implemented: no audio, no clip.
+ * after a boot; a write of [0x00] then calls enter_failsafe() (reachable with a dead button). Nothing else is implemented: no audio, no clip.
  * NO AUTHENTICATION (BLE security is compiled out): anyone in range within 30 s of a reboot
  * can send it. Accepted and documented in FLASH-CHECKLIST.md.
  */

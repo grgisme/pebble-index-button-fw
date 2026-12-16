@@ -114,10 +114,6 @@ void bc_on_edge(bc_t *c, bool pressed)
 
     if (pressed) {
         c->held_ticks = 0;
-        c->clicks++;
-        hal_timer_cancel(BC_T_CLICK);
-        if (c->clicks >= BC_CLICKS_FAILSAFE) { c->clicks = 0; hal_enter_failsafe(); }
-        else hal_timer_arm(BC_T_CLICK, BC_CLICK_WINDOW_MS);
         if (c->bootlog_pending) c->bootlog_armed = true;      /* a real press: the app is alive */
     }
 
@@ -128,7 +124,7 @@ void bc_on_edge(bc_t *c, bool pressed)
     case BC_ADV_NONE:      start_burst(c); break;
     case BC_ADV_BURST:
         hal_adv_update(c->ad, BC_AD_LEN);
-        hal_timer_cancel(BC_T_BURST);            /* burst ends 300 ms after the LAST edge */
+        hal_timer_cancel(BC_T_BURST);            /* burst ends BC_BURST_MS after the LAST edge */
         hal_timer_arm(BC_T_BURST, BC_BURST_MS);
         break;
     case BC_ADV_RECOVERY:  /* a press ends the window: the ring is demonstrably alive */
@@ -142,7 +138,6 @@ static void quiet(bc_t *c);
 
 void bc_on_timer(bc_t *c, uint8_t id)
 {
-    if (id == BC_T_CLICK) { c->clicks = 0; return; }
     if (id == BC_T_WINDOW) {
         c->window_open = false;
         if (c->connected) hal_disconnect();
@@ -207,3 +202,11 @@ void bc_on_disconnect(bc_t *c)
 
 bool bc_may_sleep(const bc_t *c) { return c->adv == BC_ADV_NONE && !c->connected; }
 bool bc_window_open(const bc_t *c) { return c->window_open; }
+
+/* Control Point write (GATT, only reachable while the recovery advert is connectable).
+ * 0x00 = enter failsafe. Honoured only inside the 30 s window; anything else is ignored. */
+void bc_control_point(bc_t *c, const uint8_t *data, uint16_t len)
+{
+    if (len == 0 || !c->window_open) return;
+    if (data[0] == 0x00) hal_enter_failsafe();
+}

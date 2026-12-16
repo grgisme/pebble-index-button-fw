@@ -18,11 +18,11 @@ A press makes the ring broadcast a tiny signed Bluetooth LE advert. No microphon
 - Idle: extended sleep, radio off. The button is the only wake source.
 - Press edge: a **non-connectable** advert burst at a 20 ms interval, carrying a press flag, a 16-bit sequence
   number, a per-boot random nonce and a 32-bit SipHash-2-4 MAC. The release edge updates the payload in place.
-  The burst ends 300 ms after the last edge (a held button re-announces for at most 3 s). If the stack refuses a
+  The burst ends 3000 ms after the last edge (a held button re-announces for at most 3 s). If the stack refuses a
   20 ms non-connectable advert, it falls back to a connectable one.
 - No microphone, no LED, no audio. The GATT database holds one recovery control point.
-- Recovery (the way back to the stock firmware): five quick clicks, a watchdog NMI, a boot-attempt counter in the
-  failsafe loader, a 5 s button hold (silicon reset), and the 30 s connectable window after every boot in which
+- Recovery (the way back to the stock firmware): a watchdog NMI, a boot-attempt counter in the
+  failsafe loader, an 8 s button hold (silicon reset), and the 30 s connectable window after every boot in which
   writing `0x00` to the control point enters failsafe. From failsafe the official Pebble app reflashes stock.
 
 ## How it differs
@@ -52,7 +52,7 @@ len=11, type=0xFF, company 0xFFFF (little endian), then 8 payload bytes
 |---|---|
 | `vf` | `version << 4 \| flags`. Version is 1. flags bit0 = 1 pressed, 0 released. bit1 = 1 recovery-window advert (connectable, sent only in the 30 s after boot). |
 | `ss SS` | 16-bit sequence number, little endian. Increments on every debounced edge (press and release alike). |
-| `bb` | boot nonce, random per boot (TRNG). A change means the ring rebooted. 1 in 256 reboots repeats the old value. |
+| `bb` | boot nonce, differs on every boot (previous nonce plus a random step, kept in retained RAM). A change means the ring rebooted. |
 | `m0..m3` | MAC: low 32 bits of SipHash-2-4(key, `bb ss SS vf`), little endian. Key is 16 bytes, the build-time ring key in the order of its 32 hex characters. |
 
 Receiver rules: check the version nibble, recompute the MAC with the ring key, drop it on mismatch, then drop anything
@@ -122,7 +122,9 @@ The flasher wraps the image in the 64-byte header the ring expects. Read `docs/F
 
 ## Restore stock
 
-Any of: five quick clicks (each within 1.5 s of the last); a 5 s hold, then the flasher's "Enter failsafe" inside the
+There is no click-count gesture: it was removed because fast clicking triggered it by accident.
+
+Any of: an 8 s hold (reboots the ring), then the flasher's "Enter failsafe" inside the
 30 s window; or just let the boot counter trip after 4 boots with no press. Then, with the phone online, the official
 Pebble app open and the ring near, the official app reflashes stock by itself. Details:
 https://github.com/elvisoliveira/pebble-index-flasher/wiki/Recovering-a-stock-ring
@@ -141,3 +143,7 @@ MIT, see `LICENSE`. Based on the MIT-licensed community firmware by Elvis Olivei
 (https://github.com/elvisoliveira/pebble-index-cfw) and GOROman's fork; the upstream license carries the line
 "Copyright 2021 Mikolaj Stawiski", which is kept. Renesas, Dialog, Pebble and Core Devices are trademarks of their
 owners and are used only to describe compatibility.
+
+## Changelog
+
+- fix: removed 5-click failsafe, it triggered by accident; random boot nonce (never repeats the previous boot). Long hold is now 8 s. Burst 3000 ms.

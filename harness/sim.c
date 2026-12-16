@@ -2,8 +2,9 @@
  * Virtual clock in microseconds. The SoC/radio is a TIMING+CHARGE MODEL, not an emulator:
  * constants are datasheet figures (PLAN.md) or flagged assumptions. What is exercised for
  * real is the firmware LOGIC (button_core.c), including the 30 s recovery window,
- * async radio stop, boot-log deferral, fallback to connectable and the 5-click failsafe. */
+ * async radio stop, boot-log deferral, fallback to connectable, the failsafe recovery paths (there is NO click-count failsafe any more) and the boot nonce. */
 #include "../include/button_core.h"
+#include "../include/nonce.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static double timer_at_us[3];
 static uint8_t cur_ad[31]; static uint8_t cur_len;
 static int failsafe_calls, bootlog_calls, disconnect_calls, idle_calls;
 static double first_pkt_us = -1, adv_stop_seen_us, press_t = 1e18;
+static double cold_delay_us;                       /* extra delay of the first advert after sleep (wake-bug what-if) */
 static int reject_fast_nonconn, lose_stop_cmp;     /* emulate an SDK/ROM that clamps NON_CONN below 100 ms */
 static unsigned rng = 12345;
 static double frand(void) { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.0; }
@@ -32,7 +34,7 @@ void hal_adv_burst_start(const uint8_t *ad, uint8_t len, uint16_t ms, bool conne
     if (reject_fast_nonconn && !connectable && ms < 100) { fail_at_us = now_us + 500; return; }
     memcpy(cur_ad, ad, len); cur_len = len; adv_running = 1; adv_kind = connectable ? A_IND : A_NONCONN;
     adv_interval_us = ms * 1000.0;
-    next_adv_us = now_us + prm.advstart_us + frand() * prm.advdelay_max_us;
+    next_adv_us = now_us + prm.advstart_us + frand() * prm.advdelay_max_us + cold_delay_us;
 }
 void hal_adv_recovery_start(const uint8_t *ad, uint8_t len) {
     memcpy(cur_ad, ad, len); cur_len = len; adv_running = 1; adv_kind = A_RECOVERY; adv_interval_us = 100e3;
@@ -124,7 +126,8 @@ static int verify_ad(const uint8_t *ad, uint16_t *seq, int *pressed, int *rec) {
 }
 #define S(x) ((x) * 1e6)
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1) prm.i_tx_ma = atof(argv[1]);      /* TX current override (mA), for the TX-power cost table */
     CHECK(bc_siphash24(KEY, (const uint8_t *)"", 0) == 0x726fdb47dd0e0e31ULL, "siphash24 reference vector");
     { uint8_t in[15]; for (int i = 0; i < 15; i++) in[i] = i;
       CHECK(bc_siphash24(KEY, in, 15) == 0xa129ca6149be45e5ULL, "siphash24 reference vector (15 bytes)"); }
@@ -136,7 +139,10 @@ int main(void) {
     r = run(tap, 2, S(70), 1);
     CHECK(r.first_pkt_ms > 0 && r.first_pkt_ms < 22.0, "first advert on air < 22 ms after the press");
     CHECK(!adv_running && core.adv == BC_ADV_NONE, "radio off after the burst");
-    CHECK(nonconn_events >= 14 && nonconn_events <= 24, "tap burst is 14-24 events");
+    { /* a 100 ms tap: the burst runs from the press to 100 ms + BC_BURST_MS; events are BC_FAST_MS + 0..10 ms apart (advDelay) */
+      double span = 100.0 + BC_BURST_MS, lo = span / (BC_FAST_MS + 10.0) - 2, hi = span / BC_FAST_MS + 2;
+      printf("  tap burst events: %d (expect %.0f-%.0f)\n", nonconn_events, lo, hi);
+      CHECK(nonconn_events >= lo && nonconn_events <= hi, "tap burst event count matches BC_BURST_MS / BC_FAST_MS"); }
     CHECK(verify_ad(cur_ad, &sq, &pr, &rc) && sq == 2 && !pr && !rc, "last advert authenticates: seq=2 released, not recovery");
     CHECK(core.seq == 2, "seq counted press and release");
 
@@ -178,16 +184,72 @@ int main(void) {
     CHECK(!adv_running && core.adv == BC_ADV_NONE, "held button stops advertising after the cap");
     CHECK(nonconn_events < (BC_HELD_MAX_MS + BC_BURST_MS) / BC_FAST_MS + 15, "held-button event count bounded");
 
-    printf("\n[7] failsafe gesture\n");
-    Ev five[10], slow[10], fivew[10];
-    for (int i = 0; i < 5; i++) {
-        five[2*i] = (Ev){ S(60) + i*300e3, E_PRESS };   five[2*i+1] = (Ev){ S(60) + i*300e3 + 80e3, E_RELEASE };
-        fivew[2*i] = (Ev){ S(3) + i*300e3, E_PRESS };   fivew[2*i+1] = (Ev){ S(3) + i*300e3 + 80e3, E_RELEASE };
-        slow[2*i] = (Ev){ S(60) + i*2e6, E_PRESS };     slow[2*i+1] = (Ev){ S(60) + i*2e6 + 80e3, E_RELEASE };
-    }
-    run(five, 10, S(70), 1);  CHECK(failsafe_calls == 1, "5 clicks (0.3 s apart) trigger enter_failsafe once");
-    run(fivew, 10, S(20), 1); CHECK(failsafe_calls == 1, "5 clicks INSIDE the recovery window trigger it too");
-    run(slow, 10, S(80), 1);  CHECK(failsafe_calls == 0, "5 slow clicks (2 s apart) do not");
+    printf("\n[7] failsafe: rapid clicks NEVER enter it (task #19565); long hold and Control Point still do\n");
+    /* Garrett clicks fast when presses seem missed. 5, 10, 20 clicks with every gap under 1.5 s, in and out of
+     * the recovery window, at several paces including faster than a human can. */
+    { static const int N[] = { 5, 6, 10, 20 };
+      static const double GAP_US[] = { 1.4e6, 600e3, 300e3, 120e3 };      /* press-to-press */
+      int bad = 0, runs = 0;
+      for (unsigned ni = 0; ni < sizeof N / sizeof N[0]; ni++)
+        for (unsigned gi = 0; gi < sizeof GAP_US / sizeof GAP_US[0]; gi++)
+          for (int inwin = 0; inwin < 2; inwin++) {
+              Ev ev[40]; double t0 = inwin ? S(3) : S(60);
+              for (int i = 0; i < N[ni]; i++) {
+                  ev[2*i]   = (Ev){ t0 + i * GAP_US[gi], E_PRESS };
+                  ev[2*i+1] = (Ev){ t0 + i * GAP_US[gi] + 50e3, E_RELEASE };
+              }
+              run(ev, 2 * N[ni], t0 + N[ni] * GAP_US[gi] + S(10), 1);
+              runs++; if (failsafe_calls != 0) bad++;
+          }
+      CHECK(bad == 0, "5, 6, 10, 20 clicks at 1.4 s / 0.6 s / 0.3 s / 0.12 s gaps, in and out of the window: enter_failsafe never called");
+      printf("  %d rapid-click runs, %d entered failsafe\n", runs, bad); }
+    { Ev mash[400]; for (int i = 0; i < 200; i++) { mash[2*i] = (Ev){ S(60) + i * 100e3, E_PRESS }; mash[2*i+1] = (Ev){ S(60) + i * 100e3 + 40e3, E_RELEASE }; }
+      run(mash, 400, S(100), 1); CHECK(failsafe_calls == 0, "200 clicks at 10 per second: still never"); }
+    /* Long hold: the silicon POR (not core logic). Model: a hold >= BC_POR_HOLD_MS reboots (bc_init again, window reopens). */
+    CHECK(BC_POR_HOLD_MS >= 8000, "POR hold is at least 8 s nominal (63 x 128 ms = 8064 ms)");
+    { int early = 0; for (double h = 2000; h <= 6000; h += 500) if (h >= BC_POR_HOLD_MS) early++;
+      CHECK(early == 0, "a normal 2 to 6 s hold-to-talk never reaches the POR hold");
+      CHECK(6000 * 1.25 < BC_POR_HOLD_MS, "even a 6 s hold with the RC32 clock 25 percent fast stays under it"); }
+    { Ev h6[] = { {S(60), E_PRESS}, {S(66), E_RELEASE} };
+      run(h6, 2, S(80), 1); CHECK(failsafe_calls == 0, "a 6 s hold calls no failsafe in the core"); }
+    { Ev h9[] = { {S(60), E_PRESS}, {S(69), E_RELEASE} };
+      run(h9, 2, S(80), 1); CHECK(failsafe_calls == 0, "a 9 s hold: the core itself never enters failsafe (the silicon POR just reboots)");
+      bc_init(&core, KEY, 0x42);   /* what the POR reboot does */
+      CHECK(core.window_open && bc_window_open(&core), "after the POR reboot the 30 s Control Point window is open again"); }
+    /* Control Point: [0x00] inside the window -> failsafe; outside, wrong opcode, empty -> nothing. */
+    { static const uint8_t z[1] = { 0x00 }, one[1] = { 0x01 };
+      run(NULL, 0, S(10), 1);  bc_control_point(&core, z, 1);   CHECK(failsafe_calls == 1, "Control Point [0x00] inside the window enters failsafe");
+      run(NULL, 0, S(10), 1);  bc_control_point(&core, one, 1); CHECK(failsafe_calls == 0, "Control Point with another opcode does nothing");
+      run(NULL, 0, S(10), 1);  bc_control_point(&core, z, 0);   CHECK(failsafe_calls == 0, "empty Control Point write does nothing");
+      run(NULL, 0, S(40), 1);  bc_control_point(&core, z, 1);   CHECK(failsafe_calls == 0, "Control Point [0x00] after the 30 s window does nothing"); }
+
+    printf("\n[7b] boot nonce differs on every boot (entropy model)\n");
+    { nonce_state_t st; uint8_t seen[256]; int i, bad, distinct;
+      /* (a) the failure seen on the ring: every boot's entropy is IDENTICAL (deterministic rand after a warm reset) */
+      memset(&st, 0xA5, sizeof st);                       /* power-up: junk retained RAM */
+      uint8_t prev = nonce_next(&st, 0x1234, 0x5678, 0x9ABC); bad = 0;
+      for (i = 0; i < 100000; i++) { uint8_t n = nonce_next(&st, 0x1234, 0x5678, 0x9ABC); if (n == prev) bad++; prev = n; }
+      CHECK(bad == 0, "identical entropy every boot (the old bug): consecutive boots still never repeat (100000 boots)");
+      memset(&st, 0xA5, sizeof st); memset(seen, 0, sizeof seen);
+      for (i = 0; i < 256; i++) seen[nonce_next(&st, 0, 0, 0)] = 1;
+      for (distinct = i = 0; i < 256; i++) distinct += seen[i];
+      printf("  zero entropy, 256 boots: %d distinct values\n", distinct);
+      CHECK(distinct >= 100, "even with zero entropy the nonce walks through many values, not one");
+      /* (b) healthy entropy: uniform over 256, consecutive never equal */
+      memset(&st, 0xA5, sizeof st); unsigned h[256] = {0}; bad = 0; prev = nonce_next(&st, rand(), rand(), rand());
+      for (i = 0; i < 256000; i++) { uint8_t n = nonce_next(&st, (uint32_t)rand() * 2654435761u, (uint32_t)rand(), (uint32_t)rand()); h[n]++; if (n == prev) bad++; prev = n; }
+      double chi = 0; for (i = 0; i < 256; i++) chi += (h[i] - 1000.0) * (h[i] - 1000.0) / 1000.0;
+      printf("  random entropy, 256000 boots: chi2 = %.0f (255 dof, expect ~255 +- 23)\n", chi);
+      CHECK(bad == 0, "random entropy: consecutive boots never repeat");
+      CHECK(chi < 340, "random entropy: nonce uniform over 0..255");
+      /* (c) a power-up in the middle (retained RAM lost): nonce comes from entropy alone, then the chain resumes */
+      memset(&st, 0, sizeof st); uint8_t n1 = nonce_next(&st, 7, 8, 9); uint8_t n2 = nonce_next(&st, 7, 8, 9);
+      CHECK(n1 != n2, "first boot after power-up differs from the next with identical entropy");
+      CHECK(st.magic == NONCE_MAGIC && st.count == 2, "state validated and counting");
+      /* (d) 226 repeated: the ring's observed nonce twice in a row can no longer happen */
+      memset(&st, 0xA5, sizeof st); st.magic = NONCE_MAGIC; st.prev = 226; st.count = 7;
+      bad = 0; for (i = 0; i < 100000; i++) { st.prev = 226; if (nonce_next(&st, rand(), rand(), rand()) == 226) bad++; }
+      CHECK(bad == 0, "after a boot with nonce 226 the next boot is never 226 (100000 trials)"); }
 
     printf("\n[8] recovery entry via a connection\n");
     { Ev c1[] = { {S(10), E_CONNECT}, {S(12), E_DISCONNECT} };
@@ -234,11 +296,20 @@ int main(void) {
     CHECK(v[1999] < 25.0, "worst case first PDU < 25 ms (model)");
 
     printf("\n[12] per-tap cost\n");
-    Res a = run(NULL, 0, S(62), 1), b = run(tap, 2, S(62), 1);
+    Res a = run(NULL, 0, S(70), 1), b = run(tap, 2, S(70), 1);   /* long enough for a 3 s burst to finish */
     double tap_uc = b.charge_uc - a.charge_uc;
     printf("  tap: %.3f mC\n", tap_uc / 1000);
+    printf("\n[13] what-if: the BLE core is not awake when the press burst starts (first advert late by D)\n");
+    printf("  Models a lost 'first edge': the press is registered but its adverts only start D ms late.\n");
+    { double D[] = { 0, 20e3, 100e3, 300e3, 1e6, 3e6 };
+      for (unsigned i = 0; i < sizeof D / sizeof D[0]; i++) {
+          cold_delay_us = D[i]; r = run(tap, 2, S(70), 1); int ev = nonconn_events;
+          printf("  D = %5.0f ms: first PDU %7.1f ms after press, %3d adverts sent (burst %d ms from last edge)\n", D[i] / 1000, r.first_pkt_ms, ev, BC_BURST_MS);
+      }
+      cold_delay_us = 0; }
     FILE *f = fopen("sim_out.txt", "w");
     fprintf(f, "tap_uc %.2f\nfirst_p50_ms %.3f\nfirst_p95_ms %.3f\n", tap_uc, v[1000], v[1900]);
+    printf("TAP_UC %.2f BURST_MS %d FAST_MS %d TX_MA %.2f\n", tap_uc, BC_BURST_MS, BC_FAST_MS, prm.i_tx_ma);
     fclose(f);
     printf("\n%s (%d failures)\n", fails ? "SIM FAILED" : "SIM PASSED", fails);
     return fails != 0;

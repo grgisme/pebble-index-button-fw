@@ -147,7 +147,7 @@
      * So SWD lives only in the window between reset and that latch call, which is
      * exactly what the bench recovery procedures rely on. Accepted 2026-08-31: the
      * LED changes nothing here, and SWD sits behind three recovery nets that do not
-     * need it - 5 clicks, the NMI hook, and the boot counter. */
+     * need it - the NMI hook, and the boot counter. */
     #define LED_A_PIN      GPIO_PIN_10  /* RED   - recording.  ⚠ also SWDIO/SWCLK */
     #define LED_B_PIN      GPIO_PIN_8   /* GREEN - sending a clip */
     #define LED_C_PIN      GPIO_PIN_2   /* BLUE  - click.     ⚠ also SWDIO/SWCLK */

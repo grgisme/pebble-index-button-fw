@@ -13,10 +13,18 @@
 #include <stdbool.h>
 
 #define BC_AD_LEN          12     /* bytes in the mfr AD structure incl. the len byte: len, 0xFF, company(2), 8 payload */
-#define BC_FAST_MS         20     /* advert interval during a burst */
-#define BC_BURST_MS        300    /* burst length measured from the LAST edge */
-#define BC_CLICKS_FAILSAFE 5
-#define BC_CLICK_WINDOW_MS 1500
+#ifndef BC_FAST_MS
+#define BC_FAST_MS         20     /* advert interval during a burst (host sim may override with -D) */
+#endif
+#ifndef BC_BURST_MS
+#define BC_BURST_MS        3000   /* burst length measured from the LAST edge (host sim may override with -D).
+                                   * 3000 like the upstream community firmware; 300 missed too many presses (task #19565) */
+#endif
+/* No click-count failsafe: fast clicking (when presses seem missed) tripped the old 5-click gesture
+ * by accident (task #19565). Recovery is the long hold (silicon POR), the 30 s Control Point window,
+ * the watchdog and the boot-attempt counter. The hold must outlast any normal hold-to-talk (2 to 6 s). */
+#define BC_POR_HOLD_TICKS  63     /* POR timer units of 128 ms (4096 RC32 periods): 63 * 128 = 8064 ms */
+#define BC_POR_HOLD_MS     (BC_POR_HOLD_TICKS * 128)
 #define BC_VER             1
 #define BC_HELD_MAX_MS     3000   /* stop re-announcing a held button after this */
 #define BC_STOP_GUARD_MS   50     /* a stop completion later than this is treated as lost */
@@ -24,13 +32,13 @@
 #define BC_FLAG_PRESSED    0x01
 #define BC_FLAG_RECOVERY   0x02
 
-enum { BC_T_BURST = 0, BC_T_CLICK = 1, BC_T_WINDOW = 2 };   /* timer ids */
+enum { BC_T_BURST = 0, BC_T_WINDOW = 1 };   /* timer ids */
 typedef enum { BC_ADV_NONE = 0, BC_ADV_RECOVERY, BC_ADV_BURST, BC_ADV_STOPPING } bc_adv_t;
 
 typedef struct {
     uint8_t  key[16];
     uint16_t seq;            /* increments on every debounced edge, press and release */
-    uint8_t  boot;           /* random per boot (TRNG): lets the phone detect a reboot */
+    uint8_t  boot;           /* differs on every boot (nonce.c): lets the phone detect a reboot */
     bool     pressed;
     bc_adv_t adv;            /* what the radio is doing (or being told to stop doing) */
     bool     ready;          /* BLE stack + GATT db up: adverts may start */
@@ -40,7 +48,6 @@ typedef struct {
     bool     fallback;       /* SDK refused fast NON_CONN: bursts go out as ADV_IND (connectable) */
     bool     bootlog_pending;/* boot-attempt log not cleared yet this boot */
     bool     bootlog_armed;  /* a real press happened: clear it when the radio goes quiet */
-    uint8_t  clicks;         /* press edges inside the failsafe window */
     uint8_t  held_ticks;     /* burst re-arms while the button stays down */
     uint8_t  next_tag[4];    /* precomputed MAC for seq+1 with the expected (alternate) flag */
     uint16_t next_tag_seq;
@@ -56,7 +63,7 @@ void hal_adv_update(const uint8_t *ad, uint8_t len);           /* new data, keep
 void hal_adv_stop(void);                  /* ASYNC: the stack calls bc_on_adv_stopped() when done */
 void hal_timer_arm(uint8_t id, uint32_t ms);   /* one-shot -> bc_on_timer(id) */
 void hal_timer_cancel(uint8_t id);
-void hal_enter_failsafe(void);            /* invalidate image byte + reset (validated, as stock CFW) */
+void hal_enter_failsafe(void);            /* invalidate image byte + reset (validated, as stock CFW); only the Control Point calls it */
 void hal_disconnect(void);
 void hal_bootlog_clear(void);             /* erase+write the boot-attempt log (flash on, then off) */
 void hal_idle(void);                      /* radio is quiet: allow extended sleep */
@@ -72,6 +79,7 @@ void bc_on_connect(bc_t *c);
 void bc_on_disconnect(bc_t *c);
 void bc_idle_work(bc_t *c);               /* precompute next MAC; run when radio is idle */
 bool bc_may_sleep(const bc_t *c);         /* false while a burst or stop is in flight */
+void bc_control_point(bc_t *c, const uint8_t *data, uint16_t len);   /* [0x00] inside the window -> failsafe */
 bool bc_window_open(const bc_t *c);       /* Control Point writes are honoured only while true */
 
 uint64_t bc_siphash24(const uint8_t key[16], const uint8_t *in, uint32_t len);

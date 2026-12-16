@@ -28,4 +28,5 @@ void t_failed(void) { bc_on_adv_failed(&g_core); }
 void t_conn(void) { bc_on_connect(&g_core); }
 void t_disc(void) { bc_on_disconnect(&g_core); }
 void t_idle(void) { bc_idle_work(&g_core); }
+void t_cp(int op, int len) { uint8_t b = (uint8_t)op; bc_control_point(&g_core, &b, (uint16_t)len); }
 void t_clearlog(void) { g_nlog = 0; }

@@ -93,7 +93,7 @@ print("code size (text+data):", len(img), "bytes (button_core + HAL stubs); obje
 
 print("\n[A] boot: window timer armed, recovery advert after stack ready")
 c, i = call("t_init", KEYADDR, 0xA7); print(f"  bc_init            {i:5d} insns ~{c:5d} cycles = {c/16:7.1f} us")
-check(("timer_arm", 2, 30000) in [(k, a, b) for k, a, b, _ in log()], "bc_init arms the 30 s window timer (id 2)")
+check(("timer_arm", 1, 30000) in [(k, a, b) for k, a, b, _ in log()], "bc_init arms the 30 s window timer (id 1)")
 check("recovery_start" not in kinds(), "no advert before the stack is ready")
 c, i = call("t_ready"); print(f"  bc_on_stack_ready  {i:5d} insns ~{c:5d} cycles = {c/16:7.1f} us")
 A = adv_entries(); check(len(A) == 1 and A[0][0] == "recovery_start", "recovery advert started")
@@ -124,26 +124,29 @@ call("t_edge", 1); call("t_stopped"); call("t_edge", 0); call("t_timer", 0); cal
 check("bootlog_clear" not in kinds(), "a second press never clears it again")
 
 print("\n[D] SDK refuses fast NON_CONN: fallback to connectable")
-call("t_init", KEYADDR, 0x33); call("t_ready"); call("t_timer", 2); call("t_stopped")   # window over
+call("t_init", KEYADDR, 0x33); call("t_ready"); call("t_timer", 1); call("t_stopped")   # window over
 mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
 call("t_edge", 1); call("t_failed")
 A = adv_entries(); check(len(A) == 2 and A[0][2] == 0 and A[1][2] == 1, "burst_start(non-conn) then burst_start(connectable) after the refusal")
 
-print("\n[E] failsafe: 5 quick clicks (window closed)")
-call("t_init", KEYADDR, 0x44); call("t_ready"); call("t_timer", 2); call("t_stopped")
-mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
-for _ in range(5):
-    call("t_edge", 1); call("t_edge", 0)
-check(kinds().count("failsafe") == 1, "5th press calls enter_failsafe exactly once")
-call("t_init", KEYADDR, 0x55); call("t_ready"); call("t_timer", 2); call("t_stopped")
-mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
-for _ in range(5):
-    call("t_edge", 1); call("t_edge", 0); call("t_timer", 1)    # click window expires between clicks
-check("failsafe" not in kinds(), "slow clicks (click-window timer fires between) never trigger it")
+print("\n[E] failsafe: rapid clicks never enter it; the Control Point still does (task #19565)")
+for n in (5, 10, 20):
+    call("t_init", KEYADDR, 0x44); call("t_ready"); call("t_timer", 1); call("t_stopped")   # window closed
+    mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
+    for _ in range(n):
+        call("t_edge", 1); call("t_edge", 0)
+    check("failsafe" not in kinds(), f"{n} rapid clicks (no timer between them): enter_failsafe never called")
+call("t_init", KEYADDR, 0x55); call("t_ready"); mu.mem_write(syms["g_nlog"], b"\0\0\0\0")      # window OPEN
+call("t_cp", 0, 1)
+check(kinds().count("failsafe") == 1, "Control Point [0x00] inside the window calls enter_failsafe once")
+mu.mem_write(syms["g_nlog"], b"\0\0\0\0"); call("t_cp", 1, 1)
+check("failsafe" not in kinds(), "Control Point with another opcode does nothing")
+call("t_timer", 1); mu.mem_write(syms["g_nlog"], b"\0\0\0\0"); call("t_cp", 0, 1)
+check("failsafe" not in kinds(), "Control Point [0x00] after the window closed does nothing")
 
 print("\n[F] recovery window expiry and connection")
 call("t_init", KEYADDR, 0x66); call("t_ready"); mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
-call("t_conn"); call("t_timer", 2)
+call("t_conn"); call("t_timer", 1)
 check("disconnect" in kinds(), "window expiring while connected asks for a disconnect")
 mu.mem_write(syms["g_nlog"], b"\0\0\0\0")
 call("t_disc"); check("recovery_start" not in kinds() and "idle" in kinds(), "disconnect after the window does not re-advertise")
@@ -151,7 +154,7 @@ call("t_init", KEYADDR, 0x77); call("t_ready"); call("t_conn"); mu.mem_write(sym
 call("t_disc"); check("recovery_start" in kinds(), "disconnect inside the window re-opens the recovery advert")
 
 print("\n[G] precompute off the latency path")
-call("t_init", KEYADDR, 0x11); call("t_ready"); call("t_timer", 2); call("t_stopped")
+call("t_init", KEYADDR, 0x11); call("t_ready"); call("t_timer", 1); call("t_stopped")
 c_nopre, i = call("t_edge", 1); print(f"  bc_on_edge(press), NO precomputed tag: ~{c_nopre} cycles = {c_nopre/16:.1f} us")
 c_idle, i = call("t_idle"); print(f"  bc_idle_work (MAC) {i:5d} insns ~{c_idle:5d} cycles = {c_idle/16:7.1f} us")
 open("m0_out.txt", "w").write(f"press_cycles {c_press}\nrel_cycles {c_rel}\nnopre_cycles {c_nopre}\ncode_bytes {len(img)}\nfails {fails}\n")
