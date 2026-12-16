@@ -1,0 +1,5 @@
+press_cycles 577
+rel_cycles 502
+nopre_cycles 1639
+code_bytes 2540
+fails 0

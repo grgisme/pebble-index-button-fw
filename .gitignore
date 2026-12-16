@@ -1,0 +1,12 @@
+keys/
+*.key
+build/
+sdk-derived/
+sdk/
+harness/sim
+harness/*.o
+harness/m0/m0.bin
+harness/m0/m0.elf
+harness/m0/m0.map
+*.log
+__pycache__/

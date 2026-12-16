@@ -1,0 +1,18 @@
+#include "ble_handlers.h"
+
+#include <rwip_config.h>
+
+#include <custs1.h>
+#include <custs1_task.h>
+#include <user_custs1_def.h>
+#include <cfw_ctrl.h>
+
+void user_catch_rest_hndl(ke_msg_id_t const msgid, void const *param, ke_task_id_t const dest_id, ke_task_id_t const src_id)
+{
+    if (msgid == CUSTS1_VAL_WRITE_IND) {
+        struct custs1_val_write_ind const *p = (struct custs1_val_write_ind const *)param;
+        if (p->handle == SVC1_IDX_CONTROL_POINT_VAL)
+            cfw_ctrl_write(p->conidx, p->value, p->length);
+    }
+    (void)dest_id; (void)src_id;
+}

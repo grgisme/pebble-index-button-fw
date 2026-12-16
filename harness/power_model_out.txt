@@ -1,0 +1,33 @@
+charge per advertising event: proposal 12.6 uC | today's CFW 20.0 uC | stock 20.2 uC
+charge per press:  proposal 0.21 mC | today's CFW 1.62 mC | stock (assumed) 3.04 mC
+usable cell charge: 161.3 C (45 mAh)
+
+battery life in YEARS (sleep floor + presses; excludes cell self-discharge, assume ~1-2 %/yr extra):
+ presses/day | proposal 64kB | proposal 32kB | today CFW | stock (assumed)
+          10 |          1.88 |          2.41 |      1.77 |            2.76
+          50 |          1.81 |          2.30 |      1.41 |            1.57
+         200 |          1.60 |          1.98 |      0.79 |            0.60
+        1000 |          1.00 |          1.13 |      0.24 |            0.14
+
+sleep-floor-only life: 64kB 1.89 y, 32kB 2.44 y, deep sleep 0kB 3.41 y
+press-cost share of total at 50/day: proposal 4 %
+
+burst design sweep (per tap, 100 ms hold; P(miss) = phone hears none of the PDUs on its channel, per-PDU loss 20 %):
+interval  burst events  mC/tap   P(miss)
+    20ms  200ms     16    0.20   6.6e-12
+    20ms  300ms     21    0.26   2.1e-15
+    20ms  500ms     31    0.39   2.1e-22
+    30ms  200ms     11    0.14   2.0e-08
+    30ms  300ms     14    0.18   1.6e-10
+    30ms  500ms     21    0.26   2.1e-15
+    50ms  200ms      7    0.09   1.3e-05
+    50ms  300ms      9    0.11   5.1e-07
+    50ms  500ms     13    0.16   8.2e-10
+   100ms  200ms      4    0.05   1.6e-03
+   100ms  300ms      5    0.06   3.2e-04
+   100ms  500ms      7    0.09   1.3e-05
+
+press-to-phone-app-callback latency (ms), Monte Carlo (ring timing from SIM+DS, phone side ASSUMED 10-40 ms, 20 % PDU loss):
+  proposal (announce on press edge)              p50     42  p95     77  p99    102
+  today's CFW (clicks on release, 100 ms tap)    p50    160  p95    236  p99    303
+  stock firmware as seen by the phone app (measured): advert gaps p50 1300, p95 4200
