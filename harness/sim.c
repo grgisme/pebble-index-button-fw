@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
     CHECK(nonconn_events < (BC_HELD_MAX_MS + BC_BURST_MS) / BC_FAST_MS + 15, "held-button event count bounded");
 
     printf("\n[7] failsafe: rapid clicks NEVER enter it (task #19565); long hold and Control Point still do\n");
-    /* Garrett clicks fast when presses seem missed. 5, 10, 20 clicks with every gap under 1.5 s, in and out of
+    /* Users click fast when presses seem missed. 5, 10, 20 clicks with every gap under 1.5 s, in and out of
      * the recovery window, at several paces including faster than a human can. */
     { static const int N[] = { 5, 6, 10, 20 };
       static const double GAP_US[] = { 1.4e6, 600e3, 300e3, 120e3 };      /* press-to-press */
